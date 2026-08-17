@@ -1,0 +1,62 @@
+[
+  {
+    "metric": "DatabaseConnectionsPct",
+    "service": "payments-api",
+    "target": "payments-api-asg",
+    "value": 97.4,
+    "threshold": 90.0,
+    "severity": "high",
+    "at": "2026-08-18T10:08:00Z",
+    "dimensions": { "AutoScalingGroupName": "payments-api-asg", "fleet_size": "12" }
+  },
+  {
+    "metric": "DatabaseConnectionsPct",
+    "service": "payments-api",
+    "target": "payments-api-asg",
+    "value": 98.1,
+    "threshold": 90.0,
+    "severity": "high",
+    "at": "2026-08-18T10:09:00Z",
+    "dimensions": { "AutoScalingGroupName": "payments-api-asg", "fleet_size": "12" }
+  },
+  {
+    "metric": "HTTPCode_Target_5XX_Count",
+    "service": "gateway",
+    "target": "gateway",
+    "value": 412.0,
+    "threshold": 50.0,
+    "severity": "critical",
+    "at": "2026-08-18T10:08:30Z",
+    "dimensions": { "ClusterName": "prod", "ServiceName": "gateway", "fleet_size": "6" }
+  },
+  {
+    "metric": "DiskUsedPercent",
+    "service": "batch-worker",
+    "target": "i-0a1b2c3d4e5f60718",
+    "value": 96.2,
+    "threshold": 92.0,
+    "severity": "high",
+    "at": "2026-08-18T10:10:00Z",
+    "dimensions": { "AutoScalingGroupName": "batch-worker-asg", "fleet_size": "3" }
+  },
+  {
+    "metric": "SecretDaysToExpiry",
+    "service": "payments-api",
+    "target": "prod/db/app",
+    "value": 1.0,
+    "threshold": 3.0,
+    "severity": "high",
+    "at": "2026-08-18T10:05:00Z",
+    "dimensions": {}
+  },
+  {
+    "metric": "ApproximateNumberOfMessagesVisible",
+    "service": "settlement-dlq",
+    "target": "settlement-dlq",
+    "value": 4820.0,
+    "threshold": 1000.0,
+    "severity": "medium",
+    "at": "2026-08-18T10:11:00Z",
+    "dimensions": { "QueueName": "settlement-dlq" }
+  }
+]

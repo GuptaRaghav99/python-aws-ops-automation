@@ -1,0 +1,174 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Guard-railed auto-remediation. Two triggers (alarm state change + scheduled
+  sweep), one DynamoDB table for cooldowns/dedupe/audit, one SNS topic.
+
+Parameters:
+  DryRun:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >
+      Start in dry-run mode. Flipping this to false is the deliberate act that
+      allows the function to mutate production; it is not the default.
+  AlarmPrefix:
+    Type: String
+    Default: "prod-"
+    Description: Only alarms with this name prefix are considered.
+  NotificationEmail:
+    Type: String
+    Default: ""
+    Description: Optional email subscription for the notification topic.
+
+Conditions:
+  HasEmail: !Not [!Equals [!Ref NotificationEmail, ""]]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    MemorySize: 512
+    # Comfortably longer than the worst case: 4 attempts of backoff (max 20s
+    # each) plus API latency. A remediation killed mid-flight by a timeout is
+    # the one failure mode with no audit record.
+    Timeout: 120
+    Tracing: Active
+
+Resources:
+  StateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${AWS::StackName}-state"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        # Claims, rate-limit rows and audit records all carry expires_at, so
+        # DynamoDB does the housekeeping and no cleanup job is needed.
+        AttributeName: expires_at
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-notifications"
+      DisplayName: Auto-remediation
+
+  EmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasEmail
+    Properties:
+      TopicArn: !Ref NotificationTopic
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-dlq"
+      MessageRetentionPeriod: 1209600 # 14 days
+
+  RemediationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-remediation"
+      CodeUri: ../
+      Handler: awsops.lambda_handler.handler
+      # Concurrency of 1: the DynamoDB conditional write already makes
+      # double-remediation impossible, but serialising invocations means the
+      # guards reason about one decision at a time and the audit log reads in
+      # order. Remediation is not a throughput problem.
+      ReservedConcurrentExecutions: 1
+      DeadLetterQueue:
+        Type: SQS
+        TargetArn: !GetAtt DeadLetterQueue.Arn
+      Environment:
+        Variables:
+          STATE_TABLE: !Ref StateTable
+          TOPIC_ARN: !Ref NotificationTopic
+          ALARM_PREFIX: !Ref AlarmPrefix
+          DRY_RUN: !Ref DryRun
+          PLAYBOOK_PATH: playbooks/production.toml
+          LOG_LEVEL: INFO
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref StateTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt NotificationTopic.TopicName
+        - Statement:
+            # Read-only discovery. Separated from the mutating statement below
+            # so the blast radius of each permission is obvious in review.
+            - Effect: Allow
+              Action:
+                - cloudwatch:DescribeAlarms
+                - ecs:DescribeServices
+                - autoscaling:DescribeAutoScalingGroups
+              Resource: "*"
+        - Statement:
+            # Mutating actions, scoped to tagged production resources only.
+            # Without the condition, one bad playbook reaches every service in
+            # the account.
+            - Effect: Allow
+              Action:
+                - ecs:UpdateService
+                - autoscaling:SetDesiredCapacity
+                - autoscaling:DetachInstances
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  aws:ResourceTag/AutoRemediate: "enabled"
+      Events:
+        AlarmStateChange:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: [aws.cloudwatch]
+              detail-type: ["CloudWatch Alarm State Change"]
+              detail:
+                state:
+                  value: [ALARM]
+        ScheduledSweep:
+          # Safety net for alarms missed while the function was throttled,
+          # erroring or mid-deploy.
+          Type: Schedule
+          Properties:
+            Schedule: rate(5 minutes)
+
+  FailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-remediation-errors-p2"
+      # The remediation function failing is itself an incident: nothing else is
+      # watching the watcher.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref RemediationFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationTopic]
+
+Outputs:
+  FunctionName:
+    Value: !Ref RemediationFunction
+  StateTableName:
+    Value: !Ref StateTable
+  TopicArn:
+    Value: !Ref NotificationTopic

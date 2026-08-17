@@ -1,0 +1,104 @@
+# Auto-remediation playbooks.
+#
+# Every playbook needs [match] and [action]. [guards] is optional and defaults
+# to conservative values: 15-minute cooldown, 3 actions/hour, 34% blast radius.
+# Unknown keys are a hard error — a typo must not silently revert to a default.
+
+[[playbook]]
+name = "payments-pool-exhaustion"
+description = """
+Connection pool saturation on payments-api. Scaling out adds pool capacity and
+buys time; it does not fix a slow query, so the notification still pages.
+"""
+  [playbook.match]
+  metric = "DatabaseConnectionsPct"
+  service = "payments-api"
+  comparison = ">="
+  threshold = 90.0
+  min_severity = "high"
+
+  [playbook.action]
+  kind = "scale_out"
+  params = { asg = "payments-api-asg", by = 2, max_capacity = 20, impacts = 2 }
+
+  [playbook.guards]
+  cooldown_seconds = 900
+  max_actions_per_hour = 3
+  max_fleet_fraction = 0.34
+
+[[playbook]]
+name = "gateway-5xx-restart"
+description = "Force a new ECS deployment when the gateway sustains 5xx errors."
+  [playbook.match]
+  metric = "HTTPCode_Target_5XX_Count"
+  service = "gateway"
+  comparison = ">"
+  threshold = 50.0
+  min_severity = "high"
+
+  [playbook.action]
+  kind = "restart_service"
+  params = { cluster = "prod", service = "gateway", impacts = 1 }
+
+  [playbook.guards]
+  cooldown_seconds = 1800     # restarts are disruptive; be slow to repeat one
+  max_actions_per_hour = 2
+  max_fleet_fraction = 0.25
+
+[[playbook]]
+name = "worker-disk-pressure"
+description = "Replace a batch worker whose root volume is nearly full."
+  [playbook.match]
+  metric = "DiskUsedPercent"
+  service = "batch-worker"
+  comparison = ">="
+  threshold = 92.0
+  min_severity = "medium"
+
+  [playbook.action]
+  kind = "drain_instance"
+  params = { asg = "batch-worker-asg", impacts = 1 }
+
+  [playbook.guards]
+  cooldown_seconds = 600
+  max_actions_per_hour = 4
+  max_fleet_fraction = 0.20   # never drain more than a fifth of the fleet
+
+[[playbook]]
+name = "credentials-expiring"
+description = """
+Expiring database credentials. Rotation is destructive and hard to undo, so this
+never runs unattended — it pages with the proposed action attached.
+"""
+  [playbook.match]
+  metric = "SecretDaysToExpiry"
+  service = "*"
+  comparison = "<="
+  threshold = 3.0
+  min_severity = "medium"
+
+  [playbook.action]
+  kind = "rotate_credentials"
+  params = { secret_id = "prod/db/app" }
+
+  [playbook.guards]
+  requires_approval = true
+  cooldown_seconds = 86400
+  max_actions_per_hour = 1
+
+[[playbook]]
+name = "queue-backlog-watch"
+description = "Growing DLQ backlog. Observe and page; purging is never automatic."
+  [playbook.match]
+  metric = "ApproximateNumberOfMessagesVisible"
+  service = "settlement-dlq"
+  comparison = ">"
+  threshold = 1000.0
+  min_severity = "medium"
+
+  [playbook.action]
+  kind = "notify_only"
+
+  [playbook.guards]
+  cooldown_seconds = 3600
+  max_actions_per_hour = 6
